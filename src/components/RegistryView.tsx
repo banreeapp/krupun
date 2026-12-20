@@ -4,6 +4,7 @@ import {
   Edit3,
   FileText,
   Plus,
+  Printer,
   QrCode,
   Search,
   Wrench,
@@ -31,6 +32,7 @@ interface RegistryViewProps {
   onViewIndividual: (assetId: string) => void;
   onLogMaintenance: (assetId: string) => void;
   onOpenQrLabel?: (assetId: string) => void;
+  onOpenExecutiveReport?: () => void;
 }
 
 const STATUS_FILTERS: Array<'ทั้งหมด' | AssetStatus> = [
@@ -52,6 +54,7 @@ export function RegistryView({
   onViewIndividual,
   onLogMaintenance,
   onOpenQrLabel,
+  onOpenExecutiveReport,
 }: RegistryViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ทั้งหมด' | AssetStatus>('ทั้งหมด');
@@ -151,11 +154,21 @@ export function RegistryView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenExecutiveReport && (
+            <button
+              type="button"
+              onClick={onOpenExecutiveReport}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 whitespace-nowrap shrink-0"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>พิมพ์รายงานผู้บริหาร (A4 แนวตั้ง)</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportCSV}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
             <span>ส่งออก CSV</span>
@@ -163,7 +176,7 @@ export function RegistryView({
           <button
             type="button"
             onClick={onAddAsset}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-900 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-900 rounded-lg hover:bg-emerald-800 whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>ลงทะเบียนครุภัณฑ์</span>

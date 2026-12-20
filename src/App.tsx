@@ -67,6 +67,11 @@ import { MaintenanceFormModal } from './components/MaintenanceFormModal';
 import { GoogleSheetsModal } from './components/GoogleSheetsModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { SheetsStatusBar } from './components/SheetsStatusBar';
+import {
+  ExecutiveAnnualReportDocument,
+  ExecutiveAnnualReportModal,
+  ExecutiveReportOptions,
+} from './components/ExecutiveAnnualReportModal';
 
 function formatSyncTimestamp(): string {
   const now = new Date();
@@ -188,6 +193,15 @@ export default function App() {
     string | undefined
   >(undefined);
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
+  const [executiveReportOpen, setExecutiveReportOpen] = useState(false);
+  const [executiveReportOptions, setExecutiveReportOptions] =
+    useState<ExecutiveReportOptions>({
+      reportTitle: '',
+      includeAssetList: true,
+      includeAttentionItems: true,
+      includeDisposedSection: false,
+      executiveRemark: '',
+    });
 
   // Google Workspace Auth state (strictly in-memory token)
   const [needsAuth, setNeedsAuth] = useState(true);
@@ -619,8 +633,13 @@ export default function App() {
     NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'ภาพรวม';
 
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      {/* Desktop Sidebar (256px) */}
+    <>
+      <div
+        className={`min-h-screen flex bg-slate-50 text-slate-900 ${
+          executiveReportOpen ? 'no-print' : ''
+        }`}
+      >
+        {/* Desktop Sidebar (256px) */}
       <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
         <div className="h-14 px-5 flex items-center border-b border-slate-200">
           <button
@@ -855,6 +874,7 @@ export default function App() {
                 setPreselectedMaintAssetId(assetId);
                 setMaintModalOpen(true);
               }}
+              onOpenExecutiveReport={() => setExecutiveReportOpen(true)}
             />
           )}
 
@@ -878,6 +898,7 @@ export default function App() {
                 setMaintModalOpen(true);
               }}
               onOpenQrLabel={handleOpenQrLabel}
+              onOpenExecutiveReport={() => setExecutiveReportOpen(true)}
             />
           )}
 
@@ -1104,6 +1125,31 @@ export default function App() {
           setSessionAutoSyncConfirmed(false);
         }}
       />
-    </div>
+
+      <ExecutiveAnnualReportModal
+        open={executiveReportOpen}
+        onClose={() => setExecutiveReportOpen(false)}
+        settings={settings}
+        reference={reference}
+        assets={assets}
+        maintenance={maintenance}
+        options={executiveReportOptions}
+        onChangeOptions={setExecutiveReportOptions}
+      />
+      </div>
+
+      {/* Flow-level print-only container so multi-page A4 Portrait never clips */}
+      {executiveReportOpen && (
+        <div className="hidden print:block bg-white text-slate-900">
+          <ExecutiveAnnualReportDocument
+            settings={settings}
+            reference={reference}
+            assets={assets}
+            maintenance={maintenance}
+            options={executiveReportOptions}
+          />
+        </div>
+      )}
+    </>
   );
 }

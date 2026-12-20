@@ -4,6 +4,7 @@ import {
   Bell,
   CheckCircle2,
   ClipboardCheck,
+  Printer,
   Wrench,
 } from 'lucide-react';
 import {
@@ -30,6 +31,7 @@ interface OverviewViewProps {
   onNavigate: (tab: ActiveTab, assetId?: string) => void;
   onOpenAssetModal: () => void;
   onOpenMaintenanceModal: (assetId?: string) => void;
+  onOpenExecutiveReport: () => void;
 }
 
 export function OverviewView({
@@ -41,6 +43,7 @@ export function OverviewView({
   onNavigate,
   onOpenAssetModal,
   onOpenMaintenanceModal,
+  onOpenExecutiveReport,
 }: OverviewViewProps) {
   const fyWindow = getFiscalYearWindow(settings.fiscalYear);
 
@@ -156,8 +159,16 @@ export function OverviewView({
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
+              onClick={onOpenExecutiveReport}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-950 bg-white hover:bg-emerald-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>พิมพ์รายงานผู้บริหาร (A4)</span>
+            </button>
+            <button
+              type="button"
               onClick={() => onOpenMaintenanceModal()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-950 bg-emerald-100 hover:bg-white rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-950 bg-emerald-100 hover:bg-white rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Wrench className="w-3.5 h-3.5" />
               <span>บันทึกแจ้งซ่อม / PM</span>
@@ -165,7 +176,7 @@ export function OverviewView({
             <button
               type="button"
               onClick={onOpenAssetModal}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 border border-emerald-500/40 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 border border-emerald-500/40 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <span>+ ลงทะเบียนครุภัณฑ์</span>
             </button>

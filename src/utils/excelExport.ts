@@ -3,14 +3,17 @@ import {
   AgencySettings,
   AssetCategory,
   AssetItem,
+  MaintenanceRecord,
   ReferenceConfig,
 } from '../types/asset';
 import {
   calculateAssetDepreciation,
   formatThaiDate,
   formatThaiDateNumeric,
+  getFiscalYearOfDate,
   getFiscalYearWindow,
   inferAssetUnit,
+  parseISODate,
   round2,
 } from './depreciation';
 
@@ -838,5 +841,684 @@ export function exportDoc10Excel(params: {
   XLSX.writeFile(
     wb,
     `เอกสารหมายเลข10_บัญชีรายงานครุภัณฑ์_${settings.fiscalYear}.xlsx`
+  );
+}
+
+function applyPercentFormat(
+  ws: XLSX.WorkSheet,
+  colIndices: number[],
+  startRow: number,
+  endRow: number
+) {
+  for (let r = startRow; r <= endRow; r++) {
+    for (const c of colIndices) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = ws[addr];
+      if (cell && typeof cell.v === 'number') {
+        cell.t = 'n';
+        cell.z = '0.0"%"';
+      }
+    }
+  }
+}
+
+export function exportBudgetAndDepreciationExcel(params: {
+  settings: AgencySettings;
+  reference: ReferenceConfig;
+  assets: AssetItem[];
+  maintenance: MaintenanceRecord[];
+}) {
+  const { settings, reference, assets, maintenance } = params;
+  const fyWindow = getFiscalYearWindow(settings.fiscalYear);
+  const activeAssets = assets.filter((a) => a.status !== 'จำหน่ายแล้ว');
+  const catByCode = new Map(
+    reference.categories.map((c) => [c.apcCode, c] as const)
+  );
+
+  let totalCost = 0;
+  let totalAccumDep = 0;
+  let totalThisYearDep = 0;
+  let totalNBV = 0;
+  let currentFYCapitalSpend = 0;
+
+  const catMap = new Map<
+    string,
+    {
+      apcCode: string;
+      name: string;
+      count: number;
+      cost: number;
+      thisYearDep: number;
+      accumDep: number;
+      nbv: number;
+      maintCost: number;
+    }
+  >();
+
+  const locMap = new Map<
+    string,
+    {
+      location: string;
+      count: number;
+      cost: number;
+      nbv: number;
+      maintCost: number;
+    }
+  >();
+
+  for (const asset of activeAssets) {
+    const cat = catByCode.get(asset.categoryCode);
+    const dep = calculateAssetDepreciation(asset, settings, cat);
+
+    totalCost += asset.cost;
+    totalAccumDep += dep.accumulatedDep;
+    totalThisYearDep += dep.thisYearDep;
+    totalNBV += dep.netBookValue;
+    if (dep.isAcquiredInCurrentFY) {
+      currentFYCapitalSpend += asset.cost;
+    }
+
+    const catEntry = catMap.get(asset.categoryCode) || {
+      apcCode: asset.categoryCode,
+      name: cat?.name || asset.categoryCode,
+      count: 0,
+      cost: 0,
+      thisYearDep: 0,
+      accumDep: 0,
+      nbv: 0,
+      maintCost: 0,
+    };
+    catEntry.count += 1;
+    catEntry.cost += asset.cost;
+    catEntry.thisYearDep += dep.thisYearDep;
+    catEntry.accumDep += dep.accumulatedDep;
+    catEntry.nbv += dep.netBookValue;
+    catMap.set(asset.categoryCode, catEntry);
+
+    const locKey = asset.location || 'ไม่ระบุสถานที่';
+    const locEntry = locMap.get(locKey) || {
+      location: locKey,
+      count: 0,
+      cost: 0,
+      nbv: 0,
+      maintCost: 0,
+    };
+    locEntry.count += 1;
+    locEntry.cost += asset.cost;
+    locEntry.nbv += dep.netBookValue;
+    locMap.set(locKey, locEntry);
+  }
+
+  for (const m of maintenance) {
+    const asset = assets.find((a) => a.id === m.assetId);
+    if (!asset) continue;
+    const catEntry = catMap.get(asset.categoryCode);
+    if (catEntry) catEntry.maintCost += m.cost;
+    const locEntry = locMap.get(asset.location || 'ไม่ระบุสถานที่');
+    if (locEntry) locEntry.maintCost += m.cost;
+  }
+
+  const totalMaintSpend = maintenance.reduce((s, m) => s + m.cost, 0);
+  const pendingMaintCost = maintenance
+    .filter((m) => m.status !== 'เสร็จสิ้น')
+    .reduce((s, m) => s + m.cost, 0);
+
+  const byCategory = Array.from(catMap.values()).sort((a, b) => b.nbv - a.nbv);
+  const byLocation = Array.from(locMap.values()).sort((a, b) => b.cost - a.cost);
+  const byFunding = reference.fundingSources.map((fs) => {
+    const fsAssets = activeAssets.filter((a) => a.fundingSource === fs);
+    const capTotal = fsAssets.reduce((s, a) => s + a.cost, 0);
+    const capCurrentFY = fsAssets
+      .filter((a) => {
+        const cat = catByCode.get(a.categoryCode);
+        return calculateAssetDepreciation(a, settings, cat).isAcquiredInCurrentFY;
+      })
+      .reduce((s, a) => s + a.cost, 0);
+    const maintCost = maintenance
+      .filter((m) => m.fundingSource === fs)
+      .reduce((s, m) => s + m.cost, 0);
+    return {
+      fundingSource: fs,
+      assetCount: fsAssets.length,
+      capCurrentFY,
+      capTotal,
+      maintCost,
+    };
+  });
+
+  const wb = XLSX.utils.book_new();
+  const usedNames = new Set<string>();
+
+  // ---------------------------------------------------------------------------
+  // Sheet 1: สรุปงบประมาณ & แหล่งเงิน
+  // ---------------------------------------------------------------------------
+  const capitalRemaining = Math.max(
+    0,
+    settings.annualCapitalBudget - currentFYCapitalSpend
+  );
+  const capitalPct =
+    settings.annualCapitalBudget > 0
+      ? round2((currentFYCapitalSpend / settings.annualCapitalBudget) * 100)
+      : 0;
+  const maintRemaining = Math.max(
+    0,
+    settings.annualMaintenanceBudget - totalMaintSpend
+  );
+  const maintPct =
+    settings.annualMaintenanceBudget > 0
+      ? round2((totalMaintSpend / settings.annualMaintenanceBudget) * 100)
+      : 0;
+
+  const summaryAoa: (string | number)[][] = [
+    [`รายงานสรุปงบประมาณและค่าเสื่อมราคาครุภัณฑ์ ประจำปีงบประมาณ ${settings.fiscalYear}`],
+    [
+      `หน่วยงาน: ${settings.agencyName} (${settings.agencyCode})   ส่วนราชการ: ${settings.department}   รอบบัญชี: ${fyWindow.labelShort}`,
+    ],
+    [],
+    ['1. สรุปภาพรวมงบประมาณและมูลค่าทรัพย์สิน', 'จำนวน / มูลค่า', 'หน่วย / สัดส่วน', 'หมายเหตุ'],
+    [
+      `งบลงทุนจัดซื้อครุภัณฑ์ที่ตั้งไว้ (ปี ${settings.fiscalYear})`,
+      round2(settings.annualCapitalBudget),
+      'บาท',
+      '',
+    ],
+    [
+      `เบิกจ่ายจัดซื้อครุภัณฑ์ปีงบประมาณ ${settings.fiscalYear}`,
+      round2(currentFYCapitalSpend),
+      `${capitalPct}%`,
+      'สัดส่วนเทียบงบลงทุนตั้งไว้',
+    ],
+    ['งบลงทุนคงเหลือ', round2(capitalRemaining), 'บาท', ''],
+    [
+      'งบซ่อมบำรุงรักษาประจำปีที่ตั้งไว้',
+      round2(settings.annualMaintenanceBudget),
+      'บาท',
+      '',
+    ],
+    [
+      'ค่าใช้จ่ายซ่อมบำรุงและสอบเทียบสะสม',
+      round2(totalMaintSpend),
+      `${maintPct}%`,
+      `อยู่ระหว่างดำเนินการ ${round2(pendingMaintCost).toLocaleString('th-TH', { minimumFractionDigits: 2 })} บาท`,
+    ],
+    ['งบซ่อมบำรุงคงเหลือ', round2(maintRemaining), 'บาท', ''],
+    ['จำนวนครุภัณฑ์คงอยู่ในทะเบียนทั้งหมด', activeAssets.length, 'รายการ', 'ไม่รวมรายการจำหน่ายแล้ว'],
+    ['มูลค่าราคาทุนทรัพย์สินคงอยู่รวม', round2(totalCost), 'บาท', ''],
+    [`ค่าเสื่อมราคาประจำปีงบประมาณ ${settings.fiscalYear}`, round2(totalThisYearDep), 'บาท', ''],
+    ['ค่าเสื่อมราคาสะสมถึงสิ้นปีงบประมาณ', round2(totalAccumDep), 'บาท', 'วิธีเส้นตรง (มูลค่าซาก 1 บาท)'],
+    ['มูลค่าสุทธิตามบัญชี (Net Book Value)', round2(totalNBV), 'บาท', ''],
+    [],
+    ['2. สรุปงบประมาณจำแนกตามแหล่งเงิน (งบจัดซื้อครุภัณฑ์ + งบซ่อมบำรุง)'],
+    [
+      'แหล่งเงินงบประมาณ',
+      'จำนวนครุภัณฑ์ (รายการ)',
+      `จัดซื้อปี ${settings.fiscalYear} (บาท)`,
+      'มูลค่าครุภัณฑ์สะสม (บาท)',
+      'ค่าซ่อมบำรุง (บาท)',
+      'รวมใช้จ่ายทั้งสิ้น (บาท)',
+    ],
+  ];
+
+  const fundingStartRow = summaryAoa.length;
+  for (const row of byFunding) {
+    summaryAoa.push([
+      row.fundingSource,
+      row.assetCount,
+      round2(row.capCurrentFY),
+      round2(row.capTotal),
+      round2(row.maintCost),
+      round2(row.capTotal + row.maintCost),
+    ]);
+  }
+  const fundingTotalRow = summaryAoa.length;
+  summaryAoa.push([
+    'รวมทุกแหล่งเงิน',
+    activeAssets.length,
+    round2(currentFYCapitalSpend),
+    round2(totalCost),
+    round2(totalMaintSpend),
+    round2(totalCost + totalMaintSpend),
+  ]);
+
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoa);
+  wsSummary['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 5 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 5 } },
+    { s: { r: 16, c: 0 }, e: { r: 16, c: 5 } },
+  ];
+  wsSummary['!cols'] = [
+    { wch: 42 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 24 },
+    { wch: 20 },
+    { wch: 24 },
+  ];
+  applyCurrencyFormat(wsSummary, [1], 4, 9);
+  applyCurrencyFormat(wsSummary, [1], 11, 14);
+  applyCurrencyFormat(wsSummary, [2, 3, 4, 5], fundingStartRow, fundingTotalRow);
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsSummary,
+    sanitizeSheetName('สรุปงบประมาณ', usedNames)
+  );
+
+  // ---------------------------------------------------------------------------
+  // Sheet 2: สรุปตามประเภทหมวดหมู่และสัดส่วน NBV
+  // ---------------------------------------------------------------------------
+  const catAoa: (string | number)[][] = [
+    [`สรุปมูลค่าครุภัณฑ์ ค่าเสื่อมราคา และสัดส่วนมูลค่าสุทธิ (NBV) ตามประเภท — ปีงบประมาณ ${settings.fiscalYear}`],
+    [`หน่วยงาน: ${settings.agencyName}`],
+    [],
+    [
+      'รหัสบัญชี APC',
+      'ประเภทครุภัณฑ์',
+      'จำนวน (รายการ)',
+      'ราคาทุนคงอยู่ (บาท)',
+      `ค่าเสื่อมปี ${settings.fiscalYear} (บาท)`,
+      'ค่าเสื่อมสะสม (บาท)',
+      'มูลค่าสุทธิ NBV (บาท)',
+      'สัดส่วน NBV (%)',
+      'ค่าซ่อมบำรุง (บาท)',
+    ],
+  ];
+
+  const catStartRow = catAoa.length;
+  for (const c of byCategory) {
+    const sharePct = totalNBV > 0 ? round2((c.nbv / totalNBV) * 100) : 0;
+    catAoa.push([
+      c.apcCode,
+      c.name,
+      c.count,
+      round2(c.cost),
+      round2(c.thisYearDep),
+      round2(c.accumDep),
+      round2(c.nbv),
+      sharePct,
+      round2(c.maintCost),
+    ]);
+  }
+  const catTotalRow = catAoa.length;
+  const totalCatMaint = byCategory.reduce((s, c) => s + c.maintCost, 0);
+  catAoa.push([
+    '',
+    'รวมทุกประเภทครุภัณฑ์',
+    activeAssets.length,
+    round2(totalCost),
+    round2(totalThisYearDep),
+    round2(totalAccumDep),
+    round2(totalNBV),
+    totalNBV > 0 ? 100 : 0,
+    round2(totalCatMaint),
+  ]);
+
+  const wsCat = XLSX.utils.aoa_to_sheet(catAoa);
+  wsCat['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 8 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 8 } },
+  ];
+  wsCat['!cols'] = [
+    { wch: 16 },
+    { wch: 34 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 15 },
+    { wch: 18 },
+  ];
+  applyCurrencyFormat(wsCat, [3, 4, 5, 6, 8], catStartRow, catTotalRow);
+  applyPercentFormat(wsCat, [7], catStartRow, catTotalRow);
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsCat,
+    sanitizeSheetName('ตามประเภทครุภัณฑ์', usedNames)
+  );
+
+  // ---------------------------------------------------------------------------
+  // Sheet 3: สถิติค่าเสื่อมราคาสะสมแยกตามปีงบประมาณ (ตรงกับแผนภูมิแท่ง)
+  // ---------------------------------------------------------------------------
+  let earliestFY = settings.fiscalYear;
+  for (const asset of activeAssets) {
+    const d = parseISODate(asset.acquisitionDate);
+    if (!d) continue;
+    const fy = getFiscalYearOfDate(d);
+    if (fy < earliestFY) earliestFY = fy;
+  }
+
+  const endFY = settings.fiscalYear + 3;
+  const horizonSettings: AgencySettings = { ...settings, fiscalYear: endFY };
+  const yearBuckets = new Map<
+    number,
+    {
+      fiscalYear: number;
+      periodLabel: string;
+      assetCount: number;
+      depreciableCount: number;
+      totalCost: number;
+      broughtForward: number;
+      thisYearDep: number;
+      accumulatedDep: number;
+      netBookValue: number;
+    }
+  >();
+
+  for (let fy = earliestFY; fy <= endFY; fy++) {
+    yearBuckets.set(fy, {
+      fiscalYear: fy,
+      periodLabel: getFiscalYearWindow(fy).labelShort,
+      assetCount: 0,
+      depreciableCount: 0,
+      totalCost: 0,
+      broughtForward: 0,
+      thisYearDep: 0,
+      accumulatedDep: 0,
+      netBookValue: 0,
+    });
+  }
+
+  for (const asset of activeAssets) {
+    const acqDate = parseISODate(asset.acquisitionDate);
+    if (!acqDate) continue;
+    const acqFY = getFiscalYearOfDate(acqDate);
+    if (acqFY > endFY) continue;
+
+    const cat = catByCode.get(asset.categoryCode);
+    const dep = calculateAssetDepreciation(asset, horizonSettings, cat);
+    const scheduleByFY = new Map(
+      dep.schedule.map((r) => [r.fiscalYear, r] as const)
+    );
+    const lastRow =
+      dep.schedule.length > 0 ? dep.schedule[dep.schedule.length - 1] : null;
+
+    for (let fy = acqFY; fy <= endFY; fy++) {
+      const b = yearBuckets.get(fy);
+      if (!b) continue;
+      b.assetCount += 1;
+      b.totalCost += asset.cost;
+      if (!dep.isDepreciable) {
+        b.netBookValue += asset.cost;
+        continue;
+      }
+      b.depreciableCount += 1;
+      const row = scheduleByFY.get(fy);
+      if (row) {
+        b.broughtForward += row.broughtForward;
+        b.thisYearDep += row.depreciationThisYear;
+        b.accumulatedDep += row.accumulated;
+        b.netBookValue += row.netBookValue;
+      } else if (lastRow && fy > lastRow.fiscalYear) {
+        b.broughtForward += lastRow.accumulated;
+        b.accumulatedDep += lastRow.accumulated;
+        b.netBookValue += lastRow.netBookValue;
+      }
+    }
+  }
+
+  const yearlyAoa: (string | number)[][] = [
+    [`สถิติค่าเสื่อมราคาสะสมแยกตามปีงบประมาณ (ถึงปี ${settings.fiscalYear} และคาดการณ์ +3 ปี)`],
+    [`หน่วยงาน: ${settings.agencyName}   เกณฑ์ราคาขั้นต่ำคิดค่าเสื่อม: ${settings.minDepreciationCost.toLocaleString('th-TH')} บาท`],
+    [],
+    [
+      'ปีงบประมาณ',
+      'สถานะปี',
+      'รอบบัญชี',
+      'ครุภัณฑ์คงอยู่ (รายการ)',
+      'รายการคิดค่าเสื่อม',
+      'ราคาทุนรวม (บาท)',
+      'ค่าเสื่อมสะสมยกมา (บาท)',
+      'ค่าเสื่อมเพิ่มในปีนี้ (บาท)',
+      'ค่าเสื่อมราคาสะสมสิ้นปี (บาท)',
+      'มูลค่าสุทธิตามบัญชี NBV (บาท)',
+      'สัดส่วนค่าเสื่อมสะสม (%)',
+    ],
+  ];
+
+  const yearlyStart = yearlyAoa.length;
+  for (const b of yearBuckets.values()) {
+    const depPct =
+      b.totalCost > 0 ? round2((b.accumulatedDep / b.totalCost) * 100) : 0;
+    const statusLabel =
+      b.fiscalYear === settings.fiscalYear
+        ? 'ปีปัจจุบัน'
+        : b.fiscalYear > settings.fiscalYear
+        ? 'คาดการณ์'
+        : 'ย้อนหลัง';
+    yearlyAoa.push([
+      b.fiscalYear,
+      statusLabel,
+      b.periodLabel,
+      b.assetCount,
+      b.depreciableCount,
+      round2(b.totalCost),
+      round2(b.broughtForward),
+      round2(b.thisYearDep),
+      round2(b.accumulatedDep),
+      round2(b.netBookValue),
+      depPct,
+    ]);
+  }
+  const yearlyEnd = yearlyAoa.length - 1;
+
+  const wsYearly = XLSX.utils.aoa_to_sheet(yearlyAoa);
+  wsYearly['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 10 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 10 } },
+  ];
+  wsYearly['!cols'] = [
+    { wch: 13 },
+    { wch: 13 },
+    { wch: 22 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 20 },
+  ];
+  if (yearlyEnd >= yearlyStart) {
+    applyCurrencyFormat(wsYearly, [5, 6, 7, 8, 9], yearlyStart, yearlyEnd);
+    applyPercentFormat(wsYearly, [10], yearlyStart, yearlyEnd);
+  }
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsYearly,
+    sanitizeSheetName('ค่าเสื่อมสะสมรายปี', usedNames)
+  );
+
+  // ---------------------------------------------------------------------------
+  // Sheet 4: สรุปตามสถานที่ & รายการซ่อมบำรุง
+  // ---------------------------------------------------------------------------
+  const locAoa: (string | number)[][] = [
+    [`สัดส่วนมูลค่าทรัพย์สินและค่าซ่อมบำรุงตามสถานที่/ห้องใช้งาน — ปีงบประมาณ ${settings.fiscalYear}`],
+    [`หน่วยงาน: ${settings.agencyName}`],
+    [],
+    [
+      'สถานที่/ห้องใช้งาน',
+      'จำนวนครุภัณฑ์ (รายการ)',
+      'ราคาทุนรวม (บาท)',
+      'มูลค่าสุทธิ NBV (บาท)',
+      'ค่าซ่อมบำรุงสะสม (บาท)',
+    ],
+  ];
+
+  const locStart = locAoa.length;
+  for (const loc of byLocation) {
+    locAoa.push([
+      loc.location,
+      loc.count,
+      round2(loc.cost),
+      round2(loc.nbv),
+      round2(loc.maintCost),
+    ]);
+  }
+  const locTotalRow = locAoa.length;
+  locAoa.push([
+    'รวมทุกสถานที่',
+    activeAssets.length,
+    round2(totalCost),
+    round2(totalNBV),
+    round2(byLocation.reduce((s, l) => s + l.maintCost, 0)),
+  ]);
+
+  const wsLoc = XLSX.utils.aoa_to_sheet(locAoa);
+  wsLoc['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 4 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 4 } },
+  ];
+  wsLoc['!cols'] = [
+    { wch: 34 },
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 20 },
+  ];
+  applyCurrencyFormat(wsLoc, [2, 3, 4], locStart, locTotalRow);
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsLoc,
+    sanitizeSheetName('ตามสถานที่_ค่าซ่อม', usedNames)
+  );
+
+  // ---------------------------------------------------------------------------
+  // Sheet 5: รายละเอียดค่าเสื่อมราคารายตัว
+  // ---------------------------------------------------------------------------
+  const depAoa: (string | number)[][] = [
+    [`รายละเอียดค่าเสื่อมราคาครุภัณฑ์รายตัว ประจำปีงบประมาณ ${settings.fiscalYear}`],
+    [`หน่วยงาน: ${settings.agencyName}   รอบบัญชี: ${fyWindow.labelShort}`],
+    [],
+    [
+      'ลำดับ',
+      'รหัสครุภัณฑ์',
+      'เลขที่สินทรัพย์ GFMIS',
+      'รายการครุภัณฑ์',
+      'ประเภทครุภัณฑ์',
+      'สถานที่/ห้อง',
+      'วันที่ได้มา',
+      'สถานะ',
+      'ราคาทุน (บาท)',
+      'อายุใช้งาน (ปี)',
+      'ค่าเสื่อมต่อปี (บาท)',
+      'ค่าเสื่อมยกมา (บาท)',
+      'ค่าเสื่อมปีนี้ (บาท)',
+      'ค่าเสื่อมสะสม (บาท)',
+      'มูลค่าสุทธิ NBV (บาท)',
+      'หมายเหตุ',
+    ],
+  ];
+
+  const depStart = depAoa.length;
+  let depRowCount = 0;
+  let depSumCost = 0;
+  let depSumAnnual = 0;
+  let depSumBF = 0;
+  let depSumThisYear = 0;
+  let depSumAccum = 0;
+  let depSumNBV = 0;
+
+  assets.forEach((a) => {
+    const cat = catByCode.get(a.categoryCode);
+    const dep = calculateAssetDepreciation(a, settings, cat);
+    if (dep.isDisposedPriorFY) return;
+    depRowCount += 1;
+    depSumCost += a.cost;
+    depSumAnnual += dep.annualRate;
+    depSumBF += dep.broughtForwardDep;
+    depSumThisYear += dep.thisYearDep;
+    depSumAccum += dep.accumulatedDep;
+    depSumNBV += dep.netBookValue;
+
+    const noteText = !dep.isDepreciable
+      ? dep.nonDepreciableReason || ''
+      : dep.isDisposedInCurrentFY
+      ? 'จำหน่ายระหว่างปีงบประมาณ'
+      : dep.isFullyDepreciated
+      ? 'คิดครบมูลค่าซาก 1 บาทแล้ว'
+      : '';
+
+    depAoa.push([
+      depRowCount,
+      a.assetCode,
+      a.gfmisAssetNo || '-',
+      a.name,
+      cat?.name || a.categoryCode,
+      a.location,
+      formatThaiDate(a.acquisitionDate),
+      a.status,
+      round2(a.cost),
+      a.usefulLifeYears,
+      round2(dep.annualRate),
+      round2(dep.broughtForwardDep),
+      round2(dep.thisYearDep),
+      round2(dep.accumulatedDep),
+      round2(dep.netBookValue),
+      noteText,
+    ]);
+  });
+
+  const depTotalRow = depAoa.length;
+  depAoa.push([
+    '',
+    `รวม ${depRowCount} รายการ`,
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    round2(depSumCost),
+    '',
+    round2(depSumAnnual),
+    round2(depSumBF),
+    round2(depSumThisYear),
+    round2(depSumAccum),
+    round2(depSumNBV),
+    '',
+  ]);
+
+  const wsDep = XLSX.utils.aoa_to_sheet(depAoa);
+  wsDep['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 15 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 15 } },
+  ];
+  wsDep['!cols'] = [
+    { wch: 7 },
+    { wch: 22 },
+    { wch: 16 },
+    { wch: 34 },
+    { wch: 26 },
+    { wch: 22 },
+    { wch: 14 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 13 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 16 },
+    { wch: 28 },
+  ];
+  applyCurrencyFormat(wsDep, [8, 10, 11, 12, 13, 14], depStart, depTotalRow);
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsDep,
+    sanitizeSheetName('ค่าเสื่อมราคารายตัว', usedNames)
+  );
+
+  const safeAgency = safeSheetSegment(settings.agencyName);
+  XLSX.writeFile(
+    wb,
+    `รายงานสรุปงบประมาณและค่าเสื่อมราคา_${safeAgency}_ปี${settings.fiscalYear}.xlsx`
+  );
+}
+
+function safeSheetSegment(input: string): string {
+  return (
+    input.replace(/[^\w\u0E00-\u0E7F-]+/g, '_').replace(/^_+|_+$/g, '') ||
+    'agency'
   );
 }

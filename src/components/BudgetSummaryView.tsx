@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Printer } from 'lucide-react';
+import { FileSpreadsheet, Printer } from 'lucide-react';
 import {
   AgencySettings,
   AssetItem,
@@ -12,6 +12,9 @@ import {
   formatTHB,
   getFiscalYearWindow,
 } from '../utils/depreciation';
+import { exportBudgetAndDepreciationExcel } from '../utils/excelExport';
+import { AccumulatedDepreciationChart } from './AccumulatedDepreciationChart';
+import { NetBookValueDonutChart } from './NetBookValueDonutChart';
 
 interface BudgetSummaryViewProps {
   settings: AgencySettings;
@@ -219,14 +222,32 @@ export function BudgetSummaryView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-900 rounded-lg hover:bg-emerald-800 whitespace-nowrap shrink-0"
-        >
-          <Printer className="w-3.5 h-3.5" />
-          <span>พิมพ์รายงานสรุปงบประมาณ (A4)</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              exportBudgetAndDepreciationExcel({
+                settings,
+                reference,
+                assets,
+                maintenance,
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>ส่งออกรายงาน Excel (.xlsx)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-900 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>พิมพ์รายงานสรุปงบประมาณ (A4)</span>
+          </button>
+        </div>
       </div>
 
       {/* Real-Time Budget Execution Progress Bars */}
@@ -307,6 +328,20 @@ export function BudgetSummaryView({
           </div>
         </div>
       </div>
+
+      {/* Accumulated Depreciation by Fiscal Year Bar Chart */}
+      <AccumulatedDepreciationChart
+        settings={settings}
+        reference={reference}
+        assets={assets}
+      />
+
+      {/* Net Book Value Share Donut Chart by Category */}
+      <NetBookValueDonutChart
+        categories={summary.byCategory}
+        totalNBV={summary.totalNBV}
+        fiscalYear={settings.fiscalYear}
+      />
 
       {/* Visual Chart Section: Category Cost vs Net Book Value + Maintenance Spend by Location */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

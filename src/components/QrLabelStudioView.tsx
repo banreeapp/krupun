@@ -16,11 +16,14 @@ import {
 } from '../types/asset';
 import { formatInt } from '../utils/depreciation';
 import {
+  BarcodeSourceMode,
+  buildBarcodePayload,
   buildQrPayload,
   downloadBatchLabelsA4Png,
   downloadLabelsPdfA4Sheet,
   downloadLabelsPdfExact50x30,
   downloadSingleLabelPng,
+  LabelCodeMode,
   QrLabelOptions,
   QrPayloadMode,
   renderQrLabelCanvas,
@@ -73,7 +76,10 @@ export function QrLabelStudioView({
   const [agencyDisplayName, setAgencyDisplayName] = useState(
     settings.agencyName
   );
+  const [codeMode, setCodeMode] = useState<LabelCodeMode>('qr_and_barcode');
   const [payloadMode, setPayloadMode] = useState<QrPayloadMode>('url');
+  const [barcodeSource, setBarcodeSource] =
+    useState<BarcodeSourceMode>('asset_code');
   const [printLayout, setPrintLayout] = useState<PrintLayoutMode>('a4_sheet');
   const [showBorder, setShowBorder] = useState(true);
   const [showGfmisAndDate, setShowGfmisAndDate] = useState(true);
@@ -92,12 +98,25 @@ export function QrLabelStudioView({
   const options: QrLabelOptions = useMemo(
     () => ({
       agencyDisplayName,
+      codeMode,
       payloadMode,
+      barcodeSource,
       showBorder,
       showGfmisAndDate,
     }),
-    [agencyDisplayName, payloadMode, showBorder, showGfmisAndDate]
+    [
+      agencyDisplayName,
+      codeMode,
+      payloadMode,
+      barcodeSource,
+      showBorder,
+      showGfmisAndDate,
+    ]
   );
+
+  const hasQr = codeMode === 'qr_only' || codeMode === 'qr_and_barcode';
+  const hasBarcode =
+    codeMode === 'barcode_only' || codeMode === 'qr_and_barcode';
 
   const filteredAssets = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -273,10 +292,10 @@ export function QrLabelStudioView({
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div>
             <h1 className="text-base font-bold text-slate-900">
-              สร้างและพิมพ์สติกเกอร์ QR Code ครุภัณฑ์ (ขนาด 50 × 30 มิลลิเมตร)
+              สร้างและพิมพ์สติกเกอร์ QR Code / บาร์โค้ดครุภัณฑ์ (ขนาด 50 × 30 มิลลิเมตร)
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              แสดง QR Code รหัสครุภัณฑ์ และชื่อหน่วยงานขนาดมาตรฐาน 50 × 30 มม. รองรับพิมพ์สติกเกอร์/กระดาษ A4, ส่งออกไฟล์ภาพ (.png) และไฟล์ PDF (.pdf)
+              เลือกพิมพ์ QR Code ควบคู่บาร์โค้ด (Code 128), QR Code อย่างเดียว หรือบาร์โค้ดอย่างเดียว พร้อมรหัสครุภัณฑ์และชื่อหน่วยงาน รองรับพิมพ์ A4/สติกเกอร์ม้วน และส่งออก PNG/PDF
             </p>
           </div>
 
@@ -349,8 +368,37 @@ export function QrLabelStudioView({
           </div>
         )}
 
+        {/* Code Display Mode Switcher */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-slate-100">
+          <span className="text-xs font-semibold text-slate-800 whitespace-nowrap">
+            รูปแบบรหัสบนสติกเกอร์:
+          </span>
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+            {(
+              [
+                { id: 'qr_and_barcode', label: 'QR Code + บาร์โค้ด (Code 128)' },
+                { id: 'qr_only', label: 'QR Code อย่างเดียว' },
+                { id: 'barcode_only', label: 'บาร์โค้ดอย่างเดียว (Code 128)' },
+              ] as const
+            ).map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => setCodeMode(mode.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  codeMode === mode.id
+                    ? 'bg-emerald-900 text-white shadow-2xs'
+                    : 'text-slate-700 hover:bg-white hover:text-slate-900'
+                }`}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* Label Settings Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2">
           <div>
             <label className="block text-[11px] font-medium text-slate-600 mb-1">
               ชื่อหน่วยงานบนสติกเกอร์
@@ -370,8 +418,9 @@ export function QrLabelStudioView({
             </label>
             <select
               value={payloadMode}
+              disabled={!hasQr}
               onChange={(e) => setPayloadMode(e.target.value as QrPayloadMode)}
-              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-800"
+              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-800 disabled:bg-slate-100 disabled:text-slate-400"
             >
               <option value="url">
                 ลิงก์เปิดข้อมูลครุภัณฑ์ในเว็บ (สแกนด้วยมือถือ)
@@ -382,6 +431,24 @@ export function QrLabelStudioView({
               <option value="code_only">
                 รหัสครุภัณฑ์ล้วน (สำหรับเครื่องยิงสแกน/Excel)
               </option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+              ข้อมูลในบาร์โค้ด (Code 128)
+            </label>
+            <select
+              value={barcodeSource}
+              disabled={!hasBarcode}
+              onChange={(e) =>
+                setBarcodeSource(e.target.value as BarcodeSourceMode)
+              }
+              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-800 disabled:bg-slate-100 disabled:text-slate-400"
+            >
+              <option value="asset_code">รหัสครุภัณฑ์</option>
+              <option value="gfmis">เลขที่สินทรัพย์ GFMIS</option>
+              <option value="serial">หมายเลขเครื่อง (Serial Number)</option>
             </select>
           </div>
 
@@ -627,11 +694,39 @@ export function QrLabelStudioView({
                     </div>
                   </div>
 
-                  <div className="w-full text-[11px] text-slate-500 bg-white border border-slate-200 rounded-lg p-2.5 break-all font-mono-num">
-                    <div className="text-[10px] font-sans font-medium text-slate-400 mb-0.5">
-                      ข้อมูลที่สแกนได้จาก QR Code:
-                    </div>
-                    {buildQrPayload(previewAsset, settings, payloadMode)}
+                  <div className="w-full text-[11px] text-slate-500 bg-white border border-slate-200 rounded-lg p-2.5 break-all font-mono-num space-y-2">
+                    {hasQr && (
+                      <div>
+                        <div className="text-[10px] font-sans font-medium text-slate-400 mb-0.5">
+                          ข้อมูลที่สแกนได้จาก QR Code:
+                        </div>
+                        {buildQrPayload(previewAsset, settings, payloadMode)}
+                      </div>
+                    )}
+                    {hasBarcode &&
+                      (() => {
+                        const bc = buildBarcodePayload(
+                          previewAsset,
+                          barcodeSource
+                        );
+                        return (
+                          <div
+                            className={
+                              hasQr ? 'pt-2 border-t border-slate-100' : ''
+                            }
+                          >
+                            <div className="text-[10px] font-sans font-medium text-slate-400 mb-0.5">
+                              ข้อมูลที่สแกนได้จากบาร์โค้ด (Code 128 · {bc.label}):
+                            </div>
+                            <span>{bc.value}</span>
+                            {bc.usedFallback && (
+                              <div className="text-[10px] font-sans text-amber-700 mt-0.5">
+                                ใช้ค่าสำรองที่เป็นตัวอักษร/ตัวเลขภาษาอังกฤษมาตรฐานสำหรับ Code 128
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                   </div>
                 </>
               ) : (
