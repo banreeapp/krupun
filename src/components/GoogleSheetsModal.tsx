@@ -27,9 +27,11 @@ import {
 } from '../types/asset';
 import {
   createAssetWorkbook,
+  fetchSheetSyncStamp,
   getSpreadsheetMetadata,
   pullFromGoogleSheets,
   SheetsSyncConfig,
+  SheetSyncStamp,
   SpreadsheetMetadata,
   syncAllToGoogleSheets,
 } from '../services/googleSheets';
@@ -59,13 +61,15 @@ interface GoogleSheetsModalProps {
   onUnlockSheetsConfig: () => void;
   onPauseAutoSync: () => void;
   onSyncNow: () => Promise<void>;
-  onRecordSyncSuccess: () => void;
+  onRecordSyncSuccess: (stamp?: SheetSyncStamp) => void;
   onRecordSyncError: (message: string) => void;
+  knownRemoteRevision?: number;
   settings: AgencySettings;
   reference: ReferenceConfig;
   assets: AssetItem[];
   maintenance: MaintenanceRecord[];
   onApplyPulledData: (data: {
+    stamp?: SheetSyncStamp;
     settings?: AgencySettings;
     categories?: AssetCategory[];
     locations?: string[];
@@ -148,6 +152,7 @@ export function GoogleSheetsModal({
   onSyncNow,
   onRecordSyncSuccess,
   onRecordSyncError,
+  knownRemoteRevision = 0,
   settings,
   reference,
   assets,
@@ -258,28 +263,46 @@ export function GoogleSheetsModal({
     setStatusMessage(null);
     try {
       if (pendingAction.type === 'create') {
-        const created = await createAssetWorkbook(accessToken, pendingAction.title, {
-          settings,
-          reference,
-          assets,
-          maintenance,
-        });
+        const created = await createAssetWorkbook(
+          accessToken,
+          pendingAction.title,
+          {
+            settings,
+            reference,
+            assets,
+            maintenance,
+          },
+          {
+            revision: 1,
+            modifiedBy: user?.email || settings.preparer.name || undefined,
+          }
+        );
         onSetConnectedSheet(created);
         setSheetUrlInput(created.spreadsheetId);
-        onRecordSyncSuccess();
+        onRecordSyncSuccess(created.syncStamp);
         setStatusMessage({
           type: 'success',
           text: `สร้างและส่งออกข้อมูลไปยัง Google Sheets "${created.title}" เรียบร้อยแล้ว`,
         });
       } else if (pendingAction.type === 'push') {
+        const remoteStamp = await fetchSheetSyncStamp(
+          accessToken,
+          pendingAction.spreadsheetId
+        );
+        const nextRev =
+          Math.max(knownRemoteRevision, remoteStamp.revision) + 1;
         const updated = await syncAllToGoogleSheets(
           accessToken,
           pendingAction.spreadsheetId,
           { settings, reference, assets, maintenance },
-          { knownMetadata: connectedSheet }
+          {
+            knownMetadata: connectedSheet,
+            revision: nextRev,
+            modifiedBy: user?.email || settings.preparer.name || undefined,
+          }
         );
         onSetConnectedSheet(updated);
-        onRecordSyncSuccess();
+        onRecordSyncSuccess(updated.syncStamp);
         setStatusMessage({
           type: 'success',
           text: `อัปเดตข้อมูลทั้ง ${assets.length} รายการ และประวัติซ่อม ${maintenance.length} รายการ ลง Google Sheets เรียบร้อยแล้ว`,
@@ -293,7 +316,7 @@ export function GoogleSheetsModal({
         );
         onSetConnectedSheet(pulled.metadata);
         onApplyPulledData(pulled);
-        onRecordSyncSuccess();
+        onRecordSyncSuccess(pulled.stamp);
         setStatusMessage({
           type: 'success',
           text: `นำเข้าข้อมูลจาก "${pulled.metadata.title}" สำเร็จ (ครุภัณฑ์ ${

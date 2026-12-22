@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   FileSpreadsheet,
   Lock,
@@ -10,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   SheetsSyncConfig,
+  SheetSyncStamp,
   SpreadsheetMetadata,
 } from '../services/googleSheets';
 
@@ -26,9 +29,13 @@ interface SheetsStatusBarProps {
   lastSheetsSyncError: string | null;
   nextAutoSyncAt: number | null;
   isLoggingIn: boolean;
+  syncConflict?: SheetSyncStamp | null;
+  isPulling?: boolean;
   onSignIn: () => Promise<void>;
   onOpenModal: () => void;
   onSyncNow: () => void;
+  onPullNow?: () => void;
+  onResolveConflict?: () => void;
 }
 
 export function SheetsStatusBar({
@@ -44,9 +51,13 @@ export function SheetsStatusBar({
   lastSheetsSyncError,
   nextAutoSyncAt,
   isLoggingIn,
+  syncConflict,
+  isPulling,
   onSignIn,
   onOpenModal,
   onSyncNow,
+  onPullNow,
+  onResolveConflict,
 }: SheetsStatusBarProps) {
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
 
@@ -92,7 +103,10 @@ export function SheetsStatusBar({
   if (hasError) {
     containerClass = 'bg-red-50 border-red-300 text-red-950';
     statusDotClass = 'bg-red-600';
-  } else if (isSyncing || isSyncedSuccess) {
+  } else if (syncConflict) {
+    containerClass = 'bg-amber-50 border-amber-300 text-amber-950';
+    statusDotClass = 'bg-amber-600';
+  } else if (isSyncing || isPulling || isSyncedSuccess) {
     containerClass = 'bg-emerald-50 border-emerald-300 text-emerald-950';
     statusDotClass = 'bg-emerald-600';
   } else if (isConnectedReady) {
@@ -114,7 +128,9 @@ export function SheetsStatusBar({
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           {hasError ? (
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-          ) : isSyncing ? (
+          ) : syncConflict ? (
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+          ) : isSyncing || isPulling ? (
             <RefreshCw className="w-4 h-4 text-emerald-700 animate-spin shrink-0" />
           ) : isSyncedSuccess ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -128,6 +144,14 @@ export function SheetsStatusBar({
           <span className="font-semibold whitespace-nowrap">
             {hasError
               ? 'ซิงค์ Google Sheets ผิดพลาด'
+              : syncConflict
+              ? `พบการแก้ไขใหม่บน Sheets${
+                  syncConflict.lastModifiedBy
+                    ? ` โดย ${syncConflict.lastModifiedBy}`
+                    : ''
+                } (หยุดเขียนทับชั่วคราว)`
+              : isPulling
+              ? 'กำลังดึงข้อมูลล่าสุดจาก Google Sheets...'
               : isSyncing
               ? 'กำลังซิงค์ข้อมูลลง Google Sheets...'
               : isSyncedSuccess
@@ -217,18 +241,41 @@ export function SheetsStatusBar({
               >
                 ตรวจสอบข้อผิดพลาด
               </button>
-            ) : connectedSheet ? (
+            ) : syncConflict && onResolveConflict ? (
               <button
                 type="button"
-                disabled={isSyncing}
-                onClick={onSyncNow}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-emerald-900 text-white rounded-md hover:bg-emerald-800 whitespace-nowrap disabled:opacity-60"
+                onClick={onResolveConflict}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-amber-600 text-white rounded-md hover:bg-amber-700 whitespace-nowrap"
               >
-                <RefreshCw
-                  className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`}
-                />
-                <span>ซิงค์ทันที</span>
+                <AlertTriangle className="w-3 h-3" />
+                <span>ตรวจสอบข้อมูลใหม่</span>
               </button>
+            ) : connectedSheet ? (
+              <>
+                {onPullNow && (
+                  <button
+                    type="button"
+                    disabled={isSyncing || isPulling}
+                    onClick={onPullNow}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 whitespace-nowrap disabled:opacity-60"
+                    title="ดึงข้อมูลล่าสุดจาก Google Sheets ลงเครื่อง"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>ดึงข้อมูลล่าสุด</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isSyncing || isPulling}
+                  onClick={onSyncNow}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-emerald-900 text-white rounded-md hover:bg-emerald-800 whitespace-nowrap disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`}
+                  />
+                  <span>ซิงค์ทันที</span>
+                </button>
+              </>
             ) : null}
 
             <button

@@ -71,6 +71,11 @@ export interface ReferenceConfig {
   fundingSources: FundingSource[];
 }
 
+export type InspectionResult =
+  | 'พบตรงตามทะเบียน'
+  | 'พบแต่ชำรุด/รอซ่อม'
+  | 'ย้ายสถานที่/รออัปเดต';
+
 export interface AssetItem {
   id: string;
   assetCode: string;
@@ -97,6 +102,10 @@ export interface AssetItem {
   disposalDocNo?: string; // หลักฐานการจ่าย / เลขที่เอกสารจำหน่าย
   notes?: string;
   gfmisRecordedCost?: number; // optional manual GFMIS figure for Doc 5 diff check
+  lastInspectedAt?: string; // ISO timestamp or YYYY-MM-DD
+  lastInspectedBy?: string;
+  lastInspectionResult?: InspectionResult;
+  lastInspectionNote?: string;
 }
 
 export interface MaintenanceRecord {

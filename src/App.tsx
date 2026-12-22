@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   BarChart3,
   Bell,
   Calculator,
+  Camera,
   ClipboardCheck,
   ClipboardList,
+  Download,
   FileCheck2,
   FileSpreadsheet,
   FileText,
@@ -17,6 +20,7 @@ import {
   QrCode,
   Settings,
   Trash2,
+  Upload,
   Wrench,
   X,
 } from 'lucide-react';
@@ -45,8 +49,11 @@ import {
   logout,
 } from './services/googleAuth';
 import {
+  fetchSheetSyncStamp,
+  pullFromGoogleSheets,
   SheetsApiError,
   SheetsSyncConfig,
+  SheetSyncStamp,
   SpreadsheetMetadata,
   syncAllToGoogleSheets,
 } from './services/googleSheets';
@@ -72,6 +79,11 @@ import {
   ExecutiveAnnualReportModal,
   ExecutiveReportOptions,
 } from './components/ExecutiveAnnualReportModal';
+import { AssetImportModal } from './components/AssetImportModal';
+import {
+  AssetInspectionUpdate,
+  QrScanInspectModal,
+} from './components/QrScanInspectModal';
 
 function formatSyncTimestamp(): string {
   const now = new Date();
@@ -168,6 +180,8 @@ export default function App() {
     undefined
   );
 
+  const [openedViaQrScan, setOpenedViaQrScan] = useState(false);
+
   // Support scanning QR code URL (?asset=...) to jump directly to Individual Asset Card
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -179,12 +193,15 @@ export default function App() {
     if (match) {
       setSelectedAssetId(match.id);
       setActiveTab('individual');
+      setOpenedViaQrScan(true);
     }
   }, [assets]);
 
   // Modals state
   const [assetModalOpen, setAssetModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<AssetItem | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [qrScanModalOpen, setQrScanModalOpen] = useState(false);
   const [maintModalOpen, setMaintModalOpen] = useState(false);
   const [editingMaint, setEditingMaint] = useState<MaintenanceRecord | null>(
     null
@@ -210,18 +227,26 @@ export default function App() {
   const [hasSheetsScope, setHasSheetsScope] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  // In-memory 30-second auto-sync state (must be confirmed in current browser session)
+  // In-memory 30-second auto-sync & multi-user revision guard state
   const [sessionAutoSyncConfirmed, setSessionAutoSyncConfirmed] =
     useState(false);
   const [showResumeAutoSyncConfirm, setShowResumeAutoSyncConfirm] =
     useState(false);
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
+  const [isPullingFromSheets, setIsPullingFromSheets] = useState(false);
   const [lastSheetsSyncAt, setLastSheetsSyncAt] = useState<string | null>(null);
   const [lastSheetsSyncError, setLastSheetsSyncError] = useState<string | null>(
     null
   );
   const [nextAutoSyncAt, setNextAutoSyncAt] = useState<number | null>(null);
+  const [knownRemoteRevision, setKnownRemoteRevision] = useState<number>(
+    () => connectedSheet?.syncStamp?.revision || 0
+  );
+  const [syncConflict, setSyncConflict] = useState<SheetSyncStamp | null>(null);
+  const [showSyncConflictModal, setShowSyncConflictModal] = useState(false);
   const isSyncingRef = useRef(false);
+  const hasLocalEditsRef = useRef(false);
+  const autoPulledSheetIdRef = useRef<string | null>(null);
 
   const latestSyncRef = useRef({
     settings,
@@ -232,6 +257,8 @@ export default function App() {
     accessToken,
     hasSheetsScope,
     sheetsSyncConfig,
+    knownRemoteRevision,
+    userEmail: user?.email || undefined,
   });
   latestSyncRef.current = {
     settings,
@@ -242,6 +269,8 @@ export default function App() {
     accessToken,
     hasSheetsScope,
     sheetsSyncConfig,
+    knownRemoteRevision,
+    userEmail: user?.email || undefined,
   };
 
   useEffect(() => {
@@ -307,6 +336,7 @@ export default function App() {
 
   const handleNavigate = (tab: ActiveTab, assetId?: string) => {
     if (assetId) setSelectedAssetId(assetId);
+    if (tab !== 'individual') setOpenedViaQrScan(false);
     setActiveTab(tab);
     setMobileMenuOpen(false);
   };
@@ -318,6 +348,7 @@ export default function App() {
   };
 
   const handleSaveAsset = (saved: AssetItem) => {
+    hasLocalEditsRef.current = true;
     setAssets((prev) => {
       const exists = prev.some((a) => a.id === saved.id);
       if (exists) {
@@ -329,11 +360,53 @@ export default function App() {
     setEditingAsset(null);
   };
 
+  const handleImportAssets = (payload: {
+    mergedAssets: AssetItem[];
+    newLocations: string[];
+  }) => {
+    hasLocalEditsRef.current = true;
+    setAssets(payload.mergedAssets);
+    if (payload.newLocations.length > 0) {
+      setReference((prev) => ({
+        ...prev,
+        locations: Array.from(
+          new Set([...prev.locations, ...payload.newLocations])
+        ),
+      }));
+    }
+    if (payload.mergedAssets[0]) {
+      setSelectedAssetId(payload.mergedAssets[0].id);
+    }
+  };
+
+  const handleRecordInspection = (update: AssetInspectionUpdate) => {
+    hasLocalEditsRef.current = true;
+    const nowIso = new Date().toISOString();
+    const inspector =
+      user?.email || settings.preparer.name || 'เจ้าหน้าที่พัสดุ';
+
+    setAssets((prev) =>
+      prev.map((a) => {
+        if (a.id !== update.assetId) return a;
+        return {
+          ...a,
+          status: update.status ?? a.status,
+          location: update.location ?? a.location,
+          lastInspectedAt: nowIso,
+          lastInspectedBy: inspector,
+          lastInspectionResult: update.inspectionResult,
+          lastInspectionNote: update.inspectionNote ?? a.lastInspectionNote,
+        };
+      })
+    );
+  };
+
   const handleSaveMaintenance = (
     record: MaintenanceRecord,
     updateAssetStatus?: AssetStatus,
     nextMaintenanceDate?: string
   ) => {
+    hasLocalEditsRef.current = true;
     setMaintenance((prev) => {
       const exists = prev.some((m) => m.id === record.id);
       if (exists) {
@@ -364,6 +437,7 @@ export default function App() {
     recordId: string,
     newStatus: MaintenanceStatus
   ) => {
+    hasLocalEditsRef.current = true;
     const target = maintenance.find((m) => m.id === recordId);
     setMaintenance((prev) =>
       prev.map((m) => (m.id === recordId ? { ...m, status: newStatus } : m))
@@ -389,6 +463,7 @@ export default function App() {
     disposalDate: string,
     disposalReason: string
   ) => {
+    hasLocalEditsRef.current = true;
     setAssets((prev) =>
       prev.map((a) =>
         a.id === assetId
@@ -403,7 +478,56 @@ export default function App() {
     );
   };
 
-  const executeSheetsSyncNow = useCallback(async () => {
+  const pullLatestFromSheets = useCallback(async () => {
+    const current = latestSyncRef.current;
+    if (!current.accessToken || !current.hasSheetsScope || !current.connectedSheet) {
+      return;
+    }
+    setIsPullingFromSheets(true);
+    setLastSheetsSyncError(null);
+    try {
+      const pulled = await pullFromGoogleSheets(
+        current.accessToken,
+        current.connectedSheet.spreadsheetId,
+        current.settings,
+        current.reference
+      );
+      setConnectedSheet(pulled.metadata);
+      if (pulled.settings) setSettings(pulled.settings);
+      if (pulled.categories || pulled.locations) {
+        setReference((prev) => ({
+          ...prev,
+          categories: pulled.categories ?? prev.categories,
+          locations: pulled.locations ?? prev.locations,
+        }));
+      }
+      if (pulled.assets) {
+        setAssets(pulled.assets);
+        if (pulled.assets[0]) {
+          setSelectedAssetId((prev) =>
+            pulled.assets?.some((a) => a.id === prev) ? prev : pulled.assets![0].id
+          );
+        }
+      }
+      if (pulled.maintenance) setMaintenance(pulled.maintenance);
+      setKnownRemoteRevision(pulled.stamp.revision);
+      setSyncConflict(null);
+      setShowSyncConflictModal(false);
+      hasLocalEditsRef.current = false;
+      setLastSheetsSyncAt(formatSyncTimestamp());
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถดึงข้อมูลล่าสุดจาก Google Sheets ได้';
+      setLastSheetsSyncError(msg);
+      throw err;
+    } finally {
+      setIsPullingFromSheets(false);
+    }
+  }, []);
+
+  const executeSheetsSyncNow = useCallback(async (forceOverwrite = false) => {
     const current = latestSyncRef.current;
     if (
       !current.accessToken ||
@@ -418,6 +542,26 @@ export default function App() {
     setIsAutoSyncing(true);
     setLastSheetsSyncError(null);
     try {
+      const remoteStamp = await fetchSheetSyncStamp(
+        current.accessToken,
+        current.connectedSheet.spreadsheetId
+      );
+
+      if (
+        !forceOverwrite &&
+        current.knownRemoteRevision > 0 &&
+        remoteStamp.revision > current.knownRemoteRevision
+      ) {
+        setSyncConflict(remoteStamp);
+        setShowSyncConflictModal(true);
+        setSessionAutoSyncConfirmed(false);
+        setNextAutoSyncAt(null);
+        return;
+      }
+
+      const nextRevision =
+        Math.max(current.knownRemoteRevision, remoteStamp.revision) + 1;
+
       const updated = await syncAllToGoogleSheets(
         current.accessToken,
         current.connectedSheet.spreadsheetId,
@@ -427,9 +571,17 @@ export default function App() {
           assets: current.assets,
           maintenance: current.maintenance,
         },
-        { knownMetadata: current.connectedSheet }
+        {
+          knownMetadata: current.connectedSheet,
+          revision: nextRevision,
+          modifiedBy: current.userEmail || current.settings.preparer.name,
+        }
       );
       setConnectedSheet(updated);
+      setKnownRemoteRevision(updated.syncStamp?.revision || nextRevision);
+      setSyncConflict(null);
+      setShowSyncConflictModal(false);
+      hasLocalEditsRef.current = false;
       setLastSheetsSyncAt(formatSyncTimestamp());
       setNextAutoSyncAt(
         Date.now() + current.sheetsSyncConfig.intervalSeconds * 1000
@@ -468,6 +620,45 @@ export default function App() {
       setIsAutoSyncing(false);
     }
   }, []);
+
+  // Auto-pull latest data from Google Sheets when opened/authenticated (or warn on conflict)
+  useEffect(() => {
+    if (needsAuth || !accessToken || !hasSheetsScope || !connectedSheet) return;
+    if (autoPulledSheetIdRef.current === connectedSheet.spreadsheetId) return;
+    autoPulledSheetIdRef.current = connectedSheet.spreadsheetId;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const remoteStamp = await fetchSheetSyncStamp(
+          accessToken,
+          connectedSheet.spreadsheetId
+        );
+        if (cancelled) return;
+        if (remoteStamp.revision === 0) return;
+
+        if (!hasLocalEditsRef.current) {
+          await pullLatestFromSheets();
+        } else if (remoteStamp.revision > knownRemoteRevision) {
+          setSyncConflict(remoteStamp);
+          setShowSyncConflictModal(true);
+        }
+      } catch {
+        // Ignore silent startup check failures; status bar remains clear for user action
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    needsAuth,
+    accessToken,
+    hasSheetsScope,
+    connectedSheet?.spreadsheetId,
+    knownRemoteRevision,
+    pullLatestFromSheets,
+  ]);
 
   // Periodic auto-save to Google Sheets every 30 seconds once locked & confirmed
   useEffect(() => {
@@ -585,6 +776,7 @@ export default function App() {
   };
 
   const handleApplyPulledData = (pulled: {
+    stamp?: SheetSyncStamp;
     settings?: AgencySettings;
     categories?: AssetCategory[];
     locations?: string[];
@@ -604,6 +796,10 @@ export default function App() {
       if (pulled.assets[0]) setSelectedAssetId(pulled.assets[0].id);
     }
     if (pulled.maintenance) setMaintenance(pulled.maintenance);
+    if (pulled.stamp) setKnownRemoteRevision(pulled.stamp.revision);
+    setSyncConflict(null);
+    setShowSyncConflictModal(false);
+    hasLocalEditsRef.current = false;
   };
 
   const handleRestoreBackup = (data: {
@@ -612,6 +808,7 @@ export default function App() {
     assets: AssetItem[];
     maintenance: MaintenanceRecord[];
   }) => {
+    hasLocalEditsRef.current = true;
     setSettings(data.settings);
     setReference(data.reference);
     setAssets(data.assets);
@@ -786,17 +983,25 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {urgentAlertCount > 0 && (
               <button
                 type="button"
                 onClick={() => handleNavigate('overview')}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 whitespace-nowrap shrink-0"
+                className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 whitespace-nowrap shrink-0"
               >
                 <Bell className="w-3.5 h-3.5" />
                 <span>แจ้งเตือน {urgentAlertCount} รายการ</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setQrScanModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-950 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 whitespace-nowrap shrink-0"
+            >
+              <Camera className="w-3.5 h-3.5 text-emerald-800" />
+              <span className="hidden sm:inline">สแกน QR ตรวจนับ</span>
+            </button>
             <button
               type="button"
               onClick={() => setSheetsModalOpen(true)}
@@ -842,6 +1047,8 @@ export default function App() {
           lastSheetsSyncError={lastSheetsSyncError}
           nextAutoSyncAt={nextAutoSyncAt}
           isLoggingIn={isLoggingIn}
+          syncConflict={syncConflict}
+          isPulling={isPullingFromSheets}
           onSignIn={handleGoogleSignIn}
           onOpenModal={() => setSheetsModalOpen(true)}
           onSyncNow={() => {
@@ -853,6 +1060,12 @@ export default function App() {
               setSheetsModalOpen(true);
             }
           }}
+          onPullNow={() => {
+            void pullLatestFromSheets().catch(() => {
+              // error already captured
+            });
+          }}
+          onResolveConflict={() => setShowSyncConflictModal(true)}
         />
 
         {/* Main Viewport */}
@@ -899,6 +1112,7 @@ export default function App() {
               }}
               onOpenQrLabel={handleOpenQrLabel}
               onOpenExecutiveReport={() => setExecutiveReportOpen(true)}
+              onOpenImportModal={() => setImportModalOpen(true)}
             />
           )}
 
@@ -934,6 +1148,8 @@ export default function App() {
                 setMaintModalOpen(true);
               }}
               onOpenQrLabel={handleOpenQrLabel}
+              onRecordInspection={handleRecordInspection}
+              openedViaQrScan={openedViaQrScan}
             />
           )}
 
@@ -958,6 +1174,7 @@ export default function App() {
               settings={settings}
               reference={reference}
               assets={assets}
+              onOpenQrScanner={() => setQrScanModalOpen(true)}
             />
           )}
 
@@ -1084,14 +1301,18 @@ export default function App() {
         onLockOnly={handleLockOnly}
         onUnlockSheetsConfig={handleUnlockSheetsConfig}
         onPauseAutoSync={handlePauseAutoSync}
-        onSyncNow={executeSheetsSyncNow}
-        onRecordSyncSuccess={() => {
+        onSyncNow={() => executeSheetsSyncNow(false)}
+        onRecordSyncSuccess={(stamp) => {
           setLastSheetsSyncError(null);
           setLastSheetsSyncAt(formatSyncTimestamp());
+          if (stamp) setKnownRemoteRevision(stamp.revision);
+          setSyncConflict(null);
+          hasLocalEditsRef.current = false;
         }}
         onRecordSyncError={(msg) => {
           setLastSheetsSyncError(msg);
         }}
+        knownRemoteRevision={knownRemoteRevision}
         settings={settings}
         reference={reference}
         assets={assets}
@@ -1106,7 +1327,7 @@ export default function App() {
         details={[
           `ไฟล์เป้าหมาย: ${connectedSheet?.title || ''} (${connectedSheet?.spreadsheetId || ''})`,
           `จำนวนข้อมูลปัจจุบัน: ครุภัณฑ์ ${assets.length} รายการ และประวัติซ่อม ${maintenance.length} รายการ`,
-          'การยืนยันจะอัปเดตข้อมูลทั้ง 7 แท็บใน Google Sheets ทันทีและทำซ้ำทุก 30 วินาที',
+          'ระบบจะตรวจสอบเวอร์ชันข้อมูลก่อนบันทึกเสมอเพื่อป้องกันการเขียนทับข้อมูลของเจ้าหน้าที่ท่านอื่น',
         ]}
         confirmLabel={`ยืนยันบันทึกทุก ${sheetsSyncConfig.intervalSeconds} วินาที`}
         cancelLabel="ยังไม่บันทึกอัตโนมัติ"
@@ -1123,6 +1344,112 @@ export default function App() {
         onCancel={() => {
           setShowResumeAutoSyncConfirm(false);
           setSessionAutoSyncConfirmed(false);
+        }}
+      />
+
+      {/* Multi-user Google Sheets Conflict Protection Modal */}
+      {showSyncConflictModal && syncConflict && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-amber-300 rounded-xl shadow-2xl max-w-lg w-full overflow-hidden">
+            <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-center gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
+              <div>
+                <h3 className="text-sm font-bold text-amber-950">
+                  พบการแก้ไขใหม่บน Google Sheets (ป้องกันการบันทึกทับ)
+                </h3>
+                <p className="text-xs text-amber-800">
+                  Revision ล่าสุด #{syncConflict.revision}
+                  {syncConflict.lastModifiedBy
+                    ? ` · โดย ${syncConflict.lastModifiedBy}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-slate-700 leading-relaxed">
+              <p>
+                มีเจ้าหน้าที่ท่านอื่นบันทึกข้อมูลใหม่ลงในไฟล์ Google Sheets{' '}
+                <strong>{connectedSheet?.title}</strong> ตั้งแต่ครั้งล่าสุดที่คุณดึงข้อมูล
+                ระบบจึงหยุดการบันทึกอัตโนมัติชั่วคราวเพื่อป้องกันข้อมูลสูญหาย
+              </p>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1 text-[11px]">
+                <div>
+                  • เวอร์ชันในเครื่องของคุณ: <strong>#{knownRemoteRevision}</strong>
+                </div>
+                <div>
+                  • เวอร์ชันล่าสุดบน Google Sheets:{' '}
+                  <strong>#{syncConflict.revision}</strong>
+                  {syncConflict.lastModifiedBy
+                    ? ` (${syncConflict.lastModifiedBy})`
+                    : ''}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSyncConflictModal(false)}
+                className="px-3 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-100"
+              >
+                ไว้ทีหลัง
+              </button>
+              <button
+                type="button"
+                disabled={isAutoSyncing || isPullingFromSheets}
+                onClick={() => {
+                  void executeSheetsSyncNow(true).catch(() => {
+                    // error already stored
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-900 bg-amber-100 border border-amber-300 rounded-lg hover:bg-amber-200 disabled:opacity-60"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>ใช้ข้อมูลเครื่องนี้บันทึกทับ</span>
+              </button>
+              <button
+                type="button"
+                disabled={isAutoSyncing || isPullingFromSheets}
+                onClick={() => {
+                  void pullLatestFromSheets().catch(() => {
+                    // error already stored
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-900 rounded-lg hover:bg-emerald-800 disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>ดึงข้อมูลล่าสุดจาก Sheets มาใช้ (แนะนำ)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <AssetImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        settings={settings}
+        reference={reference}
+        existingAssets={assets}
+        onImportAssets={handleImportAssets}
+      />
+
+      <QrScanInspectModal
+        open={qrScanModalOpen}
+        onClose={() => setQrScanModalOpen(false)}
+        assets={assets}
+        reference={reference}
+        settings={settings}
+        inspectorName={user?.email || settings.preparer.name || 'เจ้าหน้าที่พัสดุ'}
+        onRecordInspection={handleRecordInspection}
+        onOpenMaintenanceForAsset={(assetId) => {
+          setEditingMaint(null);
+          setPreselectedMaintAssetId(assetId);
+          setMaintModalOpen(true);
+        }}
+        onViewIndividual={(assetId) => {
+          setOpenedViaQrScan(true);
+          handleNavigate('individual', assetId);
         }}
       />
 

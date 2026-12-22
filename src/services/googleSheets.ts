@@ -4,6 +4,7 @@ import {
   AssetItem,
   AcquisitionMethod,
   FundingSource,
+  InspectionResult,
   MaintenanceRecord,
   MaintenanceStatus,
   MaintenanceType,
@@ -23,11 +24,18 @@ export class SheetsApiError extends Error {
   }
 }
 
+export interface SheetSyncStamp {
+  revision: number;
+  lastModifiedAt?: string;
+  lastModifiedBy?: string;
+}
+
 export interface SpreadsheetMetadata {
   spreadsheetId: string;
   title: string;
   spreadsheetUrl: string;
   sheetNames: string[];
+  syncStamp?: SheetSyncStamp;
 }
 
 export interface SheetsSyncConfig {
@@ -116,6 +124,40 @@ export function hasAllTargetTabs(meta: SpreadsheetMetadata | null | undefined): 
   return TARGET_TABS.every((tab) => meta.sheetNames.includes(tab));
 }
 
+export async function fetchSheetSyncStamp(
+  accessToken: string,
+  rawIdOrUrl: string
+): Promise<SheetSyncStamp> {
+  const spreadsheetId = extractSpreadsheetId(rawIdOrUrl);
+  if (!spreadsheetId) return { revision: 0 };
+
+  try {
+    const res = await sheetsFetch<{ values?: string[][] }>(
+      `${SHEETS_API}/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${encodeURIComponent(`'ตั้งค่า'!A1:B40`)}`,
+      accessToken
+    );
+    const rows = res.values || [];
+    const map = new Map<string, string>();
+    for (const r of rows.slice(1)) {
+      if (r[0]) map.set(String(r[0]).trim(), String(r[1] ?? '').trim());
+    }
+    const rev = Number(map.get('เวอร์ชันข้อมูล (Revision)'));
+    return {
+      revision: Number.isFinite(rev) && rev > 0 ? rev : 0,
+      lastModifiedAt: map.get('แก้ไขล่าสุดเมื่อ (ISO)') || undefined,
+      lastModifiedBy: map.get('ผู้แก้ไขล่าสุด') || undefined,
+    };
+  } catch (err) {
+    // Missing 'ตั้งค่า' tab returns 400 -> treat as revision 0 (fresh sheet)
+    if (err instanceof SheetsApiError && err.status === 400) {
+      return { revision: 0 };
+    }
+    throw err;
+  }
+}
+
 export async function createAssetWorkbook(
   accessToken: string,
   title: string,
@@ -124,6 +166,10 @@ export async function createAssetWorkbook(
     reference: ReferenceConfig;
     assets: AssetItem[];
     maintenance: MaintenanceRecord[];
+  },
+  syncOptions?: {
+    revision?: number;
+    modifiedBy?: string;
   }
 ): Promise<SpreadsheetMetadata> {
   const created = await sheetsFetch<{
@@ -144,13 +190,19 @@ export async function createAssetWorkbook(
     }),
   });
 
-  await writeAllWorkbookData(accessToken, created.spreadsheetId, payload);
+  const stamp = await writeAllWorkbookData(
+    accessToken,
+    created.spreadsheetId,
+    payload,
+    syncOptions
+  );
 
   return {
     spreadsheetId: created.spreadsheetId,
     title: created.properties.title,
     spreadsheetUrl: created.spreadsheetUrl,
     sheetNames: TARGET_TABS.slice(),
+    syncStamp: stamp,
   };
 }
 
@@ -165,15 +217,29 @@ export async function syncAllToGoogleSheets(
   },
   options?: {
     knownMetadata?: SpreadsheetMetadata | null;
+    revision?: number;
+    modifiedBy?: string;
   }
 ): Promise<SpreadsheetMetadata> {
   const targetId = extractSpreadsheetId(rawIdOrUrl);
   const known = options?.knownMetadata;
+  const syncOpts = {
+    revision: options?.revision,
+    modifiedBy: options?.modifiedBy,
+  };
 
   if (known && known.spreadsheetId === targetId && hasAllTargetTabs(known)) {
     try {
-      await writeAllWorkbookData(accessToken, known.spreadsheetId, payload);
-      return known;
+      const stamp = await writeAllWorkbookData(
+        accessToken,
+        known.spreadsheetId,
+        payload,
+        syncOpts
+      );
+      return {
+        ...known,
+        syncStamp: stamp,
+      };
     } catch (err) {
       // Only fall back to full metadata check if a sheet/range error (400) occurred
       if (!(err instanceof SheetsApiError) || err.status !== 400) {
@@ -196,10 +262,16 @@ export async function syncAllToGoogleSheets(
     });
   }
 
-  await writeAllWorkbookData(accessToken, meta.spreadsheetId, payload);
+  const stamp = await writeAllWorkbookData(
+    accessToken,
+    meta.spreadsheetId,
+    payload,
+    syncOpts
+  );
   return {
     ...meta,
     sheetNames: Array.from(new Set([...meta.sheetNames, ...TARGET_TABS])),
+    syncStamp: stamp,
   };
 }
 
@@ -211,9 +283,16 @@ async function writeAllWorkbookData(
     reference: ReferenceConfig;
     assets: AssetItem[];
     maintenance: MaintenanceRecord[];
+  },
+  syncOpts?: {
+    revision?: number;
+    modifiedBy?: string;
   }
-) {
+): Promise<SheetSyncStamp> {
   const { settings, reference, assets, maintenance } = payload;
+  const nextRevision = syncOpts?.revision ?? 1;
+  const nowIso = new Date().toISOString();
+  const modifiedBy = syncOpts?.modifiedBy || settings.preparer.name || '';
 
   // Clear existing content on target tabs before rewriting
   await sheetsFetch(
@@ -222,7 +301,7 @@ async function writeAllWorkbookData(
     {
       method: 'POST',
       body: JSON.stringify({
-        ranges: TARGET_TABS.map((t) => `'${t}'!A1:Z2000`),
+        ranges: TARGET_TABS.map((t) => `'${t}'!A1:AB2000`),
       }),
     }
   );
@@ -251,6 +330,9 @@ async function writeAllWorkbookData(
     ['กรรมการตรวจสอบพัสดุ คนที่ 3 - ตำแหน่ง', settings.committeeMember3?.position || ''],
     ['หัวหน้าหน่วยงาน (ผู้อำนวยการ) - ชื่อ', settings.director.name],
     ['หัวหน้าหน่วยงาน (ผู้อำนวยการ) - ตำแหน่ง', settings.director.position],
+    ['เวอร์ชันข้อมูล (Revision)', nextRevision],
+    ['แก้ไขล่าสุดเมื่อ (ISO)', nowIso],
+    ['ผู้แก้ไขล่าสุด', modifiedBy],
   ];
 
   const refRows: (string | number)[][] = [
@@ -294,6 +376,10 @@ async function writeAllWorkbookData(
       'เลขที่เอกสาร',
       'หลักฐานการจ่าย',
       'หน่วยนับ',
+      'วันที่ตรวจนับล่าสุด',
+      'ผู้ตรวจนับล่าสุด',
+      'ผลการตรวจนับ',
+      'หมายเหตุตรวจนับ',
     ],
     ...assets.map((a) => [
       a.id,
@@ -320,6 +406,10 @@ async function writeAllWorkbookData(
       a.documentNo || '',
       a.disposalDocNo || '',
       a.unit || '',
+      a.lastInspectedAt || '',
+      a.lastInspectedBy || '',
+      a.lastInspectionResult || '',
+      a.lastInspectionNote || '',
     ]),
   ];
 
@@ -496,6 +586,12 @@ async function writeAllWorkbookData(
       }),
     }
   );
+
+  return {
+    revision: nextRevision,
+    lastModifiedAt: nowIso,
+    lastModifiedBy: modifiedBy || undefined,
+  };
 }
 
 export async function pullFromGoogleSheets(
@@ -505,6 +601,7 @@ export async function pullFromGoogleSheets(
   fallbackRef: ReferenceConfig
 ): Promise<{
   metadata: SpreadsheetMetadata;
+  stamp: SheetSyncStamp;
   settings?: AgencySettings;
   categories?: AssetCategory[];
   locations?: string[];
@@ -513,17 +610,17 @@ export async function pullFromGoogleSheets(
 }> {
   const metadata = await getSpreadsheetMetadata(accessToken, rawIdOrUrl);
   const rangesToFetch: string[] = [];
-  if (metadata.sheetNames.includes('ตั้งค่า')) rangesToFetch.push(`'ตั้งค่า'!A1:B30`);
+  if (metadata.sheetNames.includes('ตั้งค่า')) rangesToFetch.push(`'ตั้งค่า'!A1:B40`);
   if (metadata.sheetNames.includes('รายการอ้างอิง'))
     rangesToFetch.push(`'รายการอ้างอิง'!A1:F100`);
   if (metadata.sheetNames.includes('ทะเบียนครุภัณฑ์'))
-    rangesToFetch.push(`'ทะเบียนครุภัณฑ์'!A1:X2000`);
+    rangesToFetch.push(`'ทะเบียนครุภัณฑ์'!A1:AB2000`);
   if (metadata.sheetNames.includes('ประวัติซ่อมบำรุง'))
     rangesToFetch.push(`'ประวัติซ่อมบำรุง'!A1:M2000`);
 
   // Fallback: if user connected a custom sheet without Thai tab names, read the first sheet tab
   if (rangesToFetch.length === 0 && metadata.sheetNames.length > 0) {
-    rangesToFetch.push(`'${metadata.sheetNames[0]}'!A1:X2000`);
+    rangesToFetch.push(`'${metadata.sheetNames[0]}'!A1:AB2000`);
   }
 
   if (rangesToFetch.length === 0) {
@@ -538,14 +635,17 @@ export async function pullFromGoogleSheets(
     valueRanges: Array<{ range: string; values?: string[][] }>;
   }>(`${SHEETS_API}/${metadata.spreadsheetId}/values:batchGet?${query}`, accessToken);
 
+  const stamp: SheetSyncStamp = { revision: 0 };
+
   const result: {
     metadata: SpreadsheetMetadata;
+    stamp: SheetSyncStamp;
     settings?: AgencySettings;
     categories?: AssetCategory[];
     locations?: string[];
     assets?: AssetItem[];
     maintenance?: MaintenanceRecord[];
-  } = { metadata };
+  } = { metadata, stamp };
 
   for (const vr of res.valueRanges || []) {
     const rows = vr.values || [];
@@ -556,6 +656,11 @@ export async function pullFromGoogleSheets(
       for (const r of rows.slice(1)) {
         if (r[0]) map.set(String(r[0]).trim(), String(r[1] ?? '').trim());
       }
+      const rev = Number(map.get('เวอร์ชันข้อมูล (Revision)'));
+      stamp.revision = Number.isFinite(rev) && rev > 0 ? rev : 0;
+      stamp.lastModifiedAt = map.get('แก้ไขล่าสุดเมื่อ (ISO)') || undefined;
+      stamp.lastModifiedBy = map.get('ผู้แก้ไขล่าสุด') || undefined;
+      metadata.syncStamp = { ...stamp };
       result.settings = {
         ...fallbackSettings,
         agencyName: map.get('ชื่อหน่วยงาน') || fallbackSettings.agencyName,
@@ -720,6 +825,12 @@ export async function pullFromGoogleSheets(
           documentNo: r[21] ? String(r[21]) : undefined,
           disposalDocNo: r[22] ? String(r[22]) : undefined,
           unit: r[23] ? String(r[23]) : undefined,
+          lastInspectedAt: r[24] ? String(r[24]) : undefined,
+          lastInspectedBy: r[25] ? String(r[25]) : undefined,
+          lastInspectionResult: r[26]
+            ? (String(r[26]) as InspectionResult)
+            : undefined,
+          lastInspectionNote: r[27] ? String(r[27]) : undefined,
         });
       }
       result.assets = parsedAssets;

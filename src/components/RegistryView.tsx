@@ -7,6 +7,7 @@ import {
   Printer,
   QrCode,
   Search,
+  Upload,
   Wrench,
 } from 'lucide-react';
 import {
@@ -33,6 +34,7 @@ interface RegistryViewProps {
   onLogMaintenance: (assetId: string) => void;
   onOpenQrLabel?: (assetId: string) => void;
   onOpenExecutiveReport?: () => void;
+  onOpenImportModal?: () => void;
 }
 
 const STATUS_FILTERS: Array<'ทั้งหมด' | AssetStatus> = [
@@ -55,6 +57,7 @@ export function RegistryView({
   onLogMaintenance,
   onOpenQrLabel,
   onOpenExecutiveReport,
+  onOpenImportModal,
 }: RegistryViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ทั้งหมด' | AssetStatus>('ทั้งหมด');
@@ -155,6 +158,16 @@ export function RegistryView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenImportModal && (
+            <button
+              type="button"
+              onClick={onOpenImportModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-50 whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>นำเข้า Excel / GFMIS</span>
+            </button>
+          )}
           {onOpenExecutiveReport && (
             <button
               type="button"

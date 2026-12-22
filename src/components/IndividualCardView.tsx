@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { Printer, QrCode, Wrench } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, MapPin, Printer, QrCode, Trash2, Wrench } from 'lucide-react';
 import {
   AgencySettings,
   AssetItem,
@@ -8,10 +8,12 @@ import {
 } from '../types/asset';
 import {
   calculateAssetDepreciation,
+  formatThaiDate,
   formatThaiDateLong,
   formatTHB,
 } from '../utils/depreciation';
 import { AssetStatusLabel, MaintenanceStatusLabel } from './StatusBadge';
+import { AssetInspectionUpdate } from './QrScanInspectModal';
 
 interface IndividualCardViewProps {
   settings: AgencySettings;
@@ -22,6 +24,8 @@ interface IndividualCardViewProps {
   onSelectAsset: (assetId: string) => void;
   onLogMaintenance: (assetId: string) => void;
   onOpenQrLabel?: (assetId: string) => void;
+  onRecordInspection?: (update: AssetInspectionUpdate) => void;
+  openedViaQrScan?: boolean;
 }
 
 export function IndividualCardView({
@@ -33,9 +37,23 @@ export function IndividualCardView({
   onSelectAsset,
   onLogMaintenance,
   onOpenQrLabel,
+  onRecordInspection,
+  openedViaQrScan,
 }: IndividualCardViewProps) {
   const asset =
     assets.find((a) => a.id === selectedAssetId) || assets[0] || null;
+
+  const [observedLocation, setObservedLocation] = useState(
+    asset?.location || ''
+  );
+  const [quickNote, setQuickNote] = useState('');
+  const [quickBanner, setQuickBanner] = useState('');
+
+  useEffect(() => {
+    setObservedLocation(asset?.location || '');
+    setQuickNote('');
+    setQuickBanner('');
+  }, [asset?.id, asset?.location]);
 
   const category = useMemo(
     () =>
@@ -124,6 +142,149 @@ export function IndividualCardView({
         </div>
       </div>
 
+      {/* QR Field Quick-Inspection Bar (hidden on print) */}
+      {onRecordInspection && (
+        <div
+          className={`no-print rounded-xl border p-4 space-y-3 ${
+            openedViaQrScan
+              ? 'bg-emerald-50 border-emerald-300'
+              : 'bg-white border-slate-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-emerald-800 shrink-0" />
+              <span className="text-xs sm:text-sm font-bold text-slate-900">
+                {openedViaQrScan
+                  ? 'เปิดจากการสแกน QR หน้าเครื่อง — บันทึกผลตรวจนับหรือแจ้งซ่อมได้ทันที'
+                  : 'ตรวจนับพัสดุหน้าเครื่องด่วน (Quick Check)'}
+              </span>
+            </div>
+            {asset.lastInspectedAt && (
+              <span className="text-[11px] font-medium text-emerald-900 bg-emerald-100/80 px-2.5 py-0.5 rounded-md">
+                ตรวจล่าสุด: {formatThaiDate(asset.lastInspectedAt.slice(0, 10))} ·{' '}
+                {asset.lastInspectionResult || 'พบตรงตามทะเบียน'}
+                {asset.lastInspectedBy ? ` (${asset.lastInspectedBy})` : ''}
+              </span>
+            )}
+          </div>
+
+          {quickBanner && (
+            <div className="px-3 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{quickBanner}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+            <div className="md:col-span-4">
+              <label className="flex items-center gap-1 text-[11px] font-medium text-slate-600 mb-1">
+                <MapPin className="w-3 h-3" />
+                <span>สถานที่ที่พบจริง (แก้หากย้ายห้อง)</span>
+              </label>
+              <select
+                value={observedLocation}
+                onChange={(e) => setObservedLocation(e.target.value)}
+                className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                {!reference.locations.includes(asset.location) && (
+                  <option value={asset.location}>{asset.location}</option>
+                )}
+                {reference.locations.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-3">
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                หมายเหตุตรวจนับ (ถ้ามี)
+              </label>
+              <input
+                type="text"
+                value={quickNote}
+                onChange={(e) => setQuickNote(e.target.value)}
+                placeholder="สภาพเครื่อง / อาการชำรุด"
+                className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="md:col-span-5 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const moved =
+                    observedLocation.trim() &&
+                    observedLocation !== asset.location;
+                  onRecordInspection({
+                    assetId: asset.id,
+                    status: 'ใช้งานปกติ',
+                    location: moved ? observedLocation : undefined,
+                    inspectionResult: moved
+                      ? 'ย้ายสถานที่/รออัปเดต'
+                      : 'พบตรงตามทะเบียน',
+                    inspectionNote: quickNote.trim() || undefined,
+                  });
+                  setQuickBanner(
+                    moved
+                      ? `บันทึกตรวจพบแล้วและอัปเดตสถานที่ "${observedLocation}" เรียบร้อย`
+                      : 'บันทึกยืนยันตรวจพบสภาพปกติเรียบร้อย'
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-900 hover:bg-emerald-800 rounded-lg whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>ยืนยันตรวจพบปกติ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const moved =
+                    observedLocation.trim() &&
+                    observedLocation !== asset.location;
+                  onRecordInspection({
+                    assetId: asset.id,
+                    status: 'รอซ่อม',
+                    location: moved ? observedLocation : undefined,
+                    inspectionResult: 'พบแต่ชำรุด/รอซ่อม',
+                    inspectionNote:
+                      quickNote.trim() || 'แจ้งซ่อมจากหน้าทะเบียนรายตัว',
+                  });
+                  onLogMaintenance(asset.id);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-lg whitespace-nowrap"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                <span>แจ้งซ่อมทันที</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const moved =
+                    observedLocation.trim() &&
+                    observedLocation !== asset.location;
+                  onRecordInspection({
+                    assetId: asset.id,
+                    status: 'ชำรุดรอจำหน่าย',
+                    location: moved ? observedLocation : undefined,
+                    inspectionResult: 'พบแต่ชำรุด/รอซ่อม',
+                    inspectionNote:
+                      quickNote.trim() || 'แจ้งชำรุดรอจำหน่ายหน้าเครื่อง',
+                  });
+                  setQuickBanner('อัปเดตสถานะ "ชำรุดรอจำหน่าย" เรียบร้อย');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-800 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>ชำรุดรอจำหน่าย</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Printable A4 Control Card */}
       <div className="print-surface bg-white border border-slate-200 rounded-xl p-6 lg:p-8 font-sarabun">
         <div className="text-center border-b border-slate-300 pb-4 mb-5">
@@ -193,14 +354,32 @@ export function IndividualCardView({
               {asset.usefulLifeYears} ปี ({formatTHB(dep.annualRate)} บาท/ปี)
             </span>
           </div>
-          <div className="flex justify-between gap-2">
+          <div className="flex justify-between gap-2 border-b border-slate-100 pb-1.5">
             <span className="text-slate-500">ผู้รับผิดชอบ:</span>
             <span className="text-slate-900">{asset.responsiblePerson}</span>
           </div>
-          <div className="flex justify-between gap-2">
+          <div className="flex justify-between gap-2 border-b border-slate-100 pb-1.5">
             <span className="text-slate-500">สถานะปัจจุบัน:</span>
             <AssetStatusLabel status={asset.status} />
           </div>
+          {asset.lastInspectedAt && (
+            <>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">ตรวจนับหน้าเครื่องล่าสุด:</span>
+                <span className="text-slate-900">
+                  {formatThaiDateLong(asset.lastInspectedAt.slice(0, 10))} (
+                  {asset.lastInspectionResult || 'ตรวจแล้ว'})
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">ผู้ตรวจนับ / หมายเหตุ:</span>
+                <span className="text-slate-900 text-right">
+                  {asset.lastInspectedBy || '-'}
+                  {asset.lastInspectionNote ? ` · ${asset.lastInspectionNote}` : ''}
+                </span>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Multi-Year Depreciation Schedule */}
